@@ -1,4 +1,4 @@
-"""Librina regression tests: source adapter parsing and local library behavior."""
+"""Libralina regression tests: source adapter parsing and local library behavior."""
 import sys, tempfile, unittest, hashlib, json
 from pathlib import Path
 from threading import Event
@@ -20,7 +20,7 @@ class Client:
     def get(self,*a,**kw): return next(self.responses)
     def warn(self,*a): pass
 
-class LibrinaTests(unittest.TestCase):
+class LibralinaTests(unittest.TestCase):
     def book(self):
         return core.BookRecord("gutenberg","../a/b:c","CON",["A/B"],formats={"pdf":"https://example.org/book.pdf"})
 

@@ -22,7 +22,7 @@ from typing import Iterable
 import requests
 from xml.etree.ElementTree import ParseError, fromstring
 
-USER_AGENT = "Librina/0.0.5 (+https://github.com/pythoine/librina)"
+USER_AGENT = "Libralina/0.0.7 (+https://github.com/brunonlinespace/libralina)"
 DEFAULT_TIMEOUT = 45
 SEARCH_BUDGET = 75.0
 LOOKUP_BUDGET = 60.0
@@ -452,7 +452,7 @@ def download_book(client, book, out_dir, preferred, save_metadata_only=False, pr
     ident = hashlib.sha256(str(book.external_id).encode()).hexdigest()[:12]
     dest = target_dir / f"{safe_filename(book.title, 60)} ({ident}).{ext}"
     digest = hashlib.sha256()
-    fd, temp = tempfile.mkstemp(prefix=".librina-", suffix=".part", dir=target_dir)
+    fd, temp = tempfile.mkstemp(prefix=".libralina-", suffix=".part", dir=target_dir)
     try:
         with os.fdopen(fd, "wb") as fh:
             if save_metadata_only:

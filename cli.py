@@ -1,4 +1,4 @@
-"""Librina CLI uses the same bounded searches and download logic as the GUI."""
+"""Libralina CLI uses the same bounded searches and download logic as the GUI."""
 import argparse
 from pathlib import Path
 from threading import Event
@@ -7,12 +7,12 @@ from .sources import ADAPTERS, resolve_formats
 from .search import search_many
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description="Librina — multi-repository book search and diagnostics")
+    parser=argparse.ArgumentParser(description="Libralina — multi-repository book search and diagnostics")
     parser.add_argument("query",nargs="?",default="")
     parser.add_argument("--sources",nargs="+",choices=list(ADAPTERS),default=list(ADAPTERS))
     parser.add_argument("--formats",nargs="+",choices=FORMAT_PRIORITY,default=FORMAT_PRIORITY)
     parser.add_argument("--limit",type=int,default=5)
-    parser.add_argument("--library-dir",type=Path,default=Path.home()/"Downloads"/"Librina")
+    parser.add_argument("--library-dir",type=Path,default=Path.home()/"Downloads"/"Libralina")
     parser.add_argument("--download",action="store_true")
     parser.add_argument("--metadata-only",action="store_true")
     parser.add_argument("--include-unavailable",action="store_true",help="Include catalogue-only and lending records.")

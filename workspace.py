@@ -1,4 +1,4 @@
-"""Librina operations and controller. The host owns all routine widgets."""
+"""Libralina operations and controller. The host owns all routine widgets."""
 from dataclasses import asdict
 from copy import deepcopy
 import json
@@ -107,7 +107,7 @@ class Worker(QThread):
             self.outcome.emit("Failed — see Errors")
 
 
-class LibrinaController:
+class LibralinaController:
     def initialize_controller(self,host):
         self.host=host
         self.worker=None
@@ -117,7 +117,7 @@ class LibrinaController:
         self.sources=list(ADAPTERS)
         self.config_directory=Path(host.engine_config_directory)
         self.config_directory.mkdir(parents=True,exist_ok=True)
-        self.settings=QSettings(str(self.config_directory/"librina.conf"), QSettings.Format.IniFormat)
+        self.settings=QSettings(str(self.config_directory/"libralina.conf"), QSettings.Format.IniFormat)
         self._library_path=None
 
     def restore_operational_settings(self):
@@ -132,7 +132,7 @@ class LibrinaController:
             self.set_choice_value(self.format_choice,self.settings.value("format","auto",type=str))
         except (TypeError,ValueError):
             self.limit.setValue(5)
-        self.folder.setText(self.settings.value("folder",str(Path.home()/"Downloads"/"Librina"),type=str))
+        self.folder.setText(self.settings.value("folder",str(Path.home()/"Downloads"/"Libralina"),type=str))
         self.query_edit.setText(self.settings.value("query","",type=str))
         self.source_label()
         self.folder.editingFinished.connect(self.refresh_library)
@@ -154,7 +154,7 @@ class LibrinaController:
         if self.worker:
             return
         dialog=QDialog(self)
-        dialog.setWindowTitle("Choose Repositories — Librina")
+        dialog.setWindowTitle("Choose Repositories — Libralina")
         layout=QVBoxLayout(dialog)
         checks={}
         for key in ADAPTERS:

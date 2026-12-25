@@ -1,1 +1,1 @@
-"""Librina digital book repository engine."""
+"""Libralina digital book repository engine."""

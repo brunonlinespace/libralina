@@ -1,14 +1,14 @@
 {
   "schema": 2,
-  "id": "librina",
-  "name": "Librina",
-  "version": "0.0.6",
+  "id": "libralina",
+  "name": "Libralina",
+  "version": "0.0.7",
   "foundation_version": "0.0.2",
-  "package": "librina",
+  "package": "libralina",
   "api_version": 3,
   "publisher_id": "brunonlinespace",
-  "repository": "https://github.com/brunonlinespace/librina",
-  "logo": "assets/branding/librina.png",
+  "repository": "https://github.com/brunonlinespace/libralina",
+  "logo": "assets/branding/libralina.png",
   "documentation": "README.md",
   "entry_point": "entry:describe_workspace",
   "modules": [
@@ -32,6 +32,6 @@
     ]
   ],
   "commands": {
-    "--librina-fetch": "entry:fetch_command"
+    "--libralina-fetch": "entry:fetch_command"
   }
 }

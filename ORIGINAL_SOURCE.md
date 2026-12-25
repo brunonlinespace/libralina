@@ -12,3 +12,7 @@ Exact parent archive SHA-256 7716b0f789379cbb0cf673862a981c04d3476da9d04058368df
 ## 0.0.5 repository reconstruction
 
 Exact parent Librina 0.0.4 engine ZIP SHA-256 48b9e8400f1d88d7d2669ca91cdc012257b41ed072b7e89dae07cb369644478b. Replaced the external Gutendex dependency and historical OAPEN REST adapter with official catalogue indexing; implemented public interstitial following, Archive/Open Library acquisition and LoC resource lookup, direct OpenStax PDF discovery, separate Gallica OCR option, actionable availability and shared pacing. No host or other engine changes. Actual external downloads remain unqualified in the restricted execution environment.
+
+## 0.0.7 Libralina identity rebrand
+
+Exact parent Librina 0.0.6 engine ZIP SHA-256 f4d8502596d39532cafd928cdde75411aea6b044c3c99868408f3b6873260be9. Renamed the display name, engine ID, Python package, workspace controller, repository slug, logo filenames, command flag, preferences and default library/cache paths, thread and temporary-file prefixes, and HTTP User-Agent. Existing logo bytes, repository adapters, search and download algorithms, API 3/schema 2, runtime requirements and historical records are preserved. Host 0.2.8 and all other engines are unchanged. No migration or compatibility alias.

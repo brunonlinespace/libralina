@@ -66,7 +66,7 @@ def search_many(query,sources,limit,cancel,*,budget=SEARCH_BUDGET,progress=lambd
     futures={}
     complete=0
     last_state=None
-    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL,len(ids)),thread_name_prefix="librina-source") as pool:
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL,len(ids)),thread_name_prefix="libralina-source") as pool:
         def schedule():
             check_cancel(cancel)
             key=next(pending_ids,None)

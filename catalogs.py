@@ -27,7 +27,7 @@ def default_cache():
         base = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
     else:
         base = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
-    return base / "brunonlinespace" / "felina-fetcher" / "librina" / "catalogues"
+    return base / "brunonlinespace" / "felina-fetcher" / "libralina" / "catalogues"
 
 def search_text(text):
     return " ".join(re.findall(r"\w+", normalize("NFKC", str(text)).casefold()))

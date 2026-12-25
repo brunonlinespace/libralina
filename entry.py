@@ -1,8 +1,8 @@
-"""Librina's descriptor: every normal workspace widget is supplied by Felina."""
+"""Libralina's descriptor: every normal workspace widget is supplied by Felina."""
 def describe_workspace():
     from felina_fetcher.engine_api import (ActionSpec, MenuSpec, SourceSpec, FieldSpec,
         ConfigurationSpec, ReviewSpec, PreviewSpec, StatusSpec, WorkspaceSpec)
-    from .workspace import LibrinaController
+    from .workspace import LibralinaController
     actions = (
         ActionSpec("choose_folder_action", "Choose Library Folder…", "choose_folder", "Ctrl+Shift+O"),
         ActionSpec("open_folder_action", "Open Library Folder", "open_folder", "Ctrl+O"),
@@ -16,7 +16,7 @@ def describe_workspace():
         ActionSpec("source_record_action", "Open Source Record", "open_source_record"),
     )
     tree = dict(extended_selection=True, flat_tree=True, alternating_rows=True, all_columns_focus=True)
-    return WorkspaceSpec("librina", LibrinaController,
+    return WorkspaceSpec("libralina", LibralinaController,
         SourceSpec("Search:", "Title, author or subject…", "query_edit", on_submit="start_search",
                    text_changed_callback="update_controls"),
         ConfigurationSpec("LIBRARY", (
