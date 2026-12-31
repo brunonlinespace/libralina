@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://github.com/brunonlinespace/libralina">
-    <img src="assets/branding/libralina.png" alt="Libralina" width="256">
+    <img src="engine/assets/branding/libralina.png" alt="Libralina" width="256">
   </a>
 </p>
 
@@ -10,7 +10,7 @@
 
 Libralina is a focused digital-book discovery and acquisition engine for Felina Fetcher. It searches public repositories, presents bibliographic records and previews, acquires accessible native files and maintains a local SQLite library.
 
-Current release: **0.0.7**
+Current release: **0.0.8**
 
 Repository: <https://github.com/brunonlinespace/libralina>
 
@@ -145,7 +145,6 @@ Top and Bottom use compact control rows. The sidebars group controls vertically 
 | Filter Results | `Ctrl+F` |
 | Start from source field | `Enter / Return` |
 | Engine Manager… | `Ctrl+Shift+E` |
-| Install Engine… | `Ctrl+Shift+I` |
 | Previous Engine | `Ctrl+Left / Ctrl+Up` |
 | Next Engine | `Ctrl+Right / Ctrl+Down` |
 | Configuration | `Ctrl+Alt+C` |
@@ -164,7 +163,7 @@ The searchable **Help → Keyboard Shortcuts** dialog is the authoritative refer
 
 ## Running from source and installation
 
-Libralina is an independently released **API 3 engine for [Felina Fetcher](https://github.com/brunonlinespace/felina-fetcher)**, not a standalone application or individual Suite Pythoine component. This engine uses the unchanged API 3 contract and can be installed into Felina Fetcher 0.2.8 without a new host release.
+Libralina is an independently released **API 3 engine for [Felina Fetcher](https://github.com/brunonlinespace/felina-fetcher)**, not a standalone application or individual Suite Pythoine component. This engine uses the unchanged API 3 contract with the reorganised repository layout supported by Felina Fetcher 0.3.0 and later.
 
 Install Felina from its own source or native build, or as a single Extension through a compatible [Suite Pythoine](https://github.com/pythoine/suite/) catalogue. Engines are installed within Felina.
 
@@ -177,9 +176,9 @@ python -m pip install -r felina_fetcher/requirements.txt
 python main.py
 ```
 
-On Windows use `.venv\Scripts\python.exe` instead of the activated interpreter. For an additional engine dependency, install `python -m pip install -r /path/to/libralina/requirements.txt` in the *same* Python environment. Frozen hosts must contain the Python runtime dependencies at build time.
+On Windows use `.venv\Scripts\python.exe` instead of the activated interpreter. For an additional engine dependency, install `python -m pip install -r /path/to/libralina/engine/requirements.txt` in the *same* Python environment. Frozen hosts must contain the Python runtime dependencies at build time.
 
-Download the published [Libralina engine ZIP](https://github.com/brunonlinespace/libralina/releases), not GitHub's generated source archive. In Felina use **Engines → Install Engine…** (`Ctrl+Shift+I`), then restart. Alternatively extract the single `libralina/` directory into one of these locations while every Felina instance is closed:
+Open the [Libralina GitHub repository](https://github.com/brunonlinespace/libralina) and select **Code → Download ZIP**. Felina Fetcher 0.3.0 or later accepts the repository ZIP directly; a separately published engine ZIP is optional. In Felina use **Engines → Engine Manager… → Install…** (`Ctrl+Shift+E` opens Engine Manager), then restart. Alternatively, while every Felina instance is closed, manually extract the engine payload under its canonical `libralina/` directory (not the GitHub repository wrapper) into one of these locations:
 
 | Mode | Engine directory |
 | --- | --- |
@@ -188,7 +187,7 @@ Download the published [Libralina engine ZIP](https://github.com/brunonlinespace
 | Source portable | `felina_fetcher/engines/` under the Felina source root |
 | Frozen portable | `engines/` beside the executable or outer AppImage |
 
-Engines opens both stores. User packages take precedence; update by closing all instances and replacing the directory (do not merge files). This release changes the package identity: close all instances and remove or back up the former `librina/` engine package outside both engine stores before installing `libralina/`. Otherwise Felina sees two independent engines. Existing books are not moved; select your previous library folder explicitly if you want to continue using it. Only install trusted code. Engine Manager (`Ctrl+Shift+E`) reports engine identity and availability. Host version probe: `python3 -S main.py --version`. The actual engine version appears in the title bar and About dialog. No automatic dependency installation or preference migration.
+Engines opens both stores. User packages take precedence; update by uninstalling the old package in Engine Manager, exiting if scheduled, and installing the new ZIP (do not merge files). This release changes the package identity: close all instances and remove or back up the former `librina/` engine package outside both engine stores before installing `libralina/`. Otherwise Felina sees two independent engines. Existing books are not moved; select your previous library folder explicitly if you want to continue using it. Only install trusted code. Engine Manager (`Ctrl+Shift+E`) installs, uninstalls and reports engine identity and availability. Close other Felina instances before uninstalling; packages discovered at startup are removed on exit. Host version probe: `python3 -S main.py --version`. The actual engine version appears in the title bar and About dialog. No automatic dependency installation or preference migration.
 
 Libralina requires Requests and Python's SQLite module; Calibre is optional. The headless diagnostic command from Felina's source root is:
 
@@ -203,10 +202,10 @@ Add `--include-unavailable` for bibliographic results or `--sources gutenberg` f
 From the extracted `libralina/` package directory:
 
 ```bash
-sha256sum --check ENGINE_MANIFEST.sha256
+sha256sum --check engine/ENGINE_MANIFEST.sha256
 ```
 
-The manifest covers every package file except itself. Felina validates API 3 metadata and integrity before loading. With the engine installed, from the host source root:
+Run from the repository root. The manifest in engine/ covers every repository file except itself. Felina validates API 3 metadata and integrity before loading. With the engine installed, from the host source root:
 
 ```bash
 python main.py --felina-host-smoke-test
