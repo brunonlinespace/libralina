@@ -5,7 +5,7 @@ import os
 import tempfile
 import shutil
 from threading import Event, Lock
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 from dataclasses import asdict
 import json
 import re
@@ -21,6 +21,7 @@ from typing import Iterable
 
 import requests
 from xml.etree.ElementTree import ParseError, fromstring
+from . import identity
 
 USER_AGENT = "Libralina/0.0.7 (+https://github.com/brunonlinespace/libralina)"
 DEFAULT_TIMEOUT = 45
@@ -68,6 +69,59 @@ class SearchDeadline(SourceError):
     pass
 
 
+class ProviderHTTPError(SourceError):
+    """Actual response status and sanitized final endpoint (not the catalogue)."""
+    def __init__(self, status, endpoint, detail):
+        self.status_code = status
+        self.endpoint = endpoint
+        super().__init__(f"HTTP {status} at {endpoint}. {detail}")
+
+
+# Compatibility labels only; these IDs are not active repositories.
+RETIRED_SOURCE_NAMES = {"standard_ebooks":"Standard Ebooks","loc":"Library of Congress","oapen":"OAPEN"}
+
+
+def require_active_source(source):
+    if source in RETIRED_SOURCE_NAMES:
+        raise SourceError(f"{RETIRED_SOURCE_NAMES[source]} is a retired repository in Libralina; its existing library records remain available.")
+
+
+def safe_endpoint(value):
+    """Public diagnostic path only; strip userinfo, query and session parameters."""
+    try:
+        parsed=urlsplit(value)
+        if parsed.scheme not in ("https","http") or not parsed.hostname:
+            return "(unknown endpoint)"
+        return identity.safe_url(value) or "(unknown endpoint)"
+    except (ValueError,TypeError):
+        return "(unknown endpoint)"
+
+
+def failure_context(exc,book,stage,fmt=None,url=None):
+    """Attach selected record and stage, preserving exception type and status."""
+    record_id=str(book.external_id)
+    if record_id.startswith(("http://","https://")):record_id=safe_endpoint(record_id)
+    context=f"{book.source} / {record_id} — {stage}"
+    if fmt:context+=f" ({fmt.upper()})"
+    if url:context+=f" — declared link {safe_endpoint(url)}"
+    exc.args=(f"{context}: {diagnostic(exc)}",)
+    prior=book.metadata.get("provider_failure",{})
+    book.metadata["provider_failure"]={
+        "stage":stage,"format":fmt or prior.get("format",""),
+        "status_code":getattr(exc,"status_code",None),
+        "endpoint":getattr(exc,"endpoint",None) or (safe_endpoint(url) if url else prior.get("endpoint","")),
+        "reason":str(exc)}
+    return exc
+
+
+def stop_provider_lookup(exc):
+    """A budget, access or rate denial cannot be worked around by more probes."""
+    return isinstance(exc,SearchDeadline) or (
+        isinstance(exc,ProviderHTTPError) and exc.status_code in (401,403,429)) or any(
+        token in str(exc) for token in ("HTTP 401","HTTP 403","HTTP 429","budget exhausted","request limit","requested a pause"))
+
+
+
 @dataclass
 class SearchResponse:
     content: bytes
@@ -102,9 +156,9 @@ def diagnostic(exc):
     if isinstance(exc, (requests.Timeout, SearchDeadline)):
         return f"Timed out — {exc}. Try this repository individually later."
     if isinstance(exc, requests.ConnectionError):
-        return f"Connection failed — {exc}. Check DNS, proxy, TLS or the provider's availability."
+        return "Connection failed — check DNS, proxy, TLS or provider availability."
     if isinstance(exc, requests.RequestException):
-        return f"HTTP request failed — {exc}."
+        return f"HTTP request failed ({type(exc).__name__}). Retry later."
     if isinstance(exc, SourceError):
         return str(exc)
     if isinstance(exc, ParseError):
@@ -142,7 +196,7 @@ class PoliteClient:
             raise SearchDeadline("repository search budget exhausted")
         return remaining
 
-    def get(self, url: str, params: dict | None = None, stream: bool = False):
+    def _reserve_request(self,url,stream):
         remaining = self.remaining()
         parsed = urlsplit(url)
         if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username or parsed.password:
@@ -152,7 +206,8 @@ class PoliteClient:
         provider_intervals = {"www.loc.gov":3.1,"loc.gov":3.1,"openapi.bnf.fr":6.1,
                               "gallica.bnf.fr":15.1,"openlibrary.org":1.1,
                               "archive.org":1.0,"www.gutenberg.org":1.1,
-                              "standardebooks.org":1.0}
+                              "standardebooks.org":1.0,
+                              "memo.doabooks.org":1.0,"open.umn.edu":1.0}
         interval = max(self.min_delay, provider_intervals.get(host, 0))
         with self._pacing_lock:
             now = time.monotonic()
@@ -174,49 +229,76 @@ class PoliteClient:
         if self.deadline is not None and self.requests >= self.max_requests:
             raise SearchDeadline("repository request limit reached")
         self.requests += 1
-        self.last_endpoint = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        self.last_endpoint = safe_endpoint(url)
         self._last_by_host[host] = time.monotonic()
         timeout = (min(SEARCH_CONNECT, remaining), min(DEFAULT_TIMEOUT if stream else SEARCH_READ, remaining))
+        return timeout
+
+    def get(self, url: str, params: dict | None = None, stream: bool = False, redirect_check=None):
+        if redirect_check is not None and not redirect_check(url):
+            raise SourceError("Unsafe or unsupported publication URL; no request made.")
+        timeout=self._reserve_request(url,stream)
         try:
+            headers=None if stream else {"Accept": "application/json, application/xml, text/html;q=0.8, */*;q=0.5"}
             response = self.session.get(url, params=params, timeout=timeout, stream=True,
-                                        headers=None if stream else {"Accept": "application/json, application/xml, text/html;q=0.8, */*;q=0.5"})
+                                        headers=headers, allow_redirects=redirect_check is None)
+            if redirect_check is not None:
+                for hop in range(6):
+                    if not response.is_redirect:break
+                    target=urljoin(response.url,response.headers.get("Location",""))
+                    response.close()
+                    if hop==5 or not redirect_check(target):
+                        raise SourceError("Unsafe or unsupported publication redirect; no follow-up made.")
+                    timeout=self._reserve_request(target,stream)
+                    response=self.session.get(target,timeout=timeout,stream=True,headers=headers,allow_redirects=False)
         except requests.ConnectTimeout as exc:
             check_cancel(self.cancel)
             raise SourceError(f"Connection timed out at {self.last_endpoint}. Provider unreachable; retry later.") from exc
         except requests.Timeout as exc:
             check_cancel(self.cancel)
             raise SourceError(f"Response timed out at {self.last_endpoint}. Provider did not respond within the read interval; retry later.") from exc
+        except requests.RequestException as exc:
+            check_cancel(self.cancel)
+            raise SourceError(f"Connection or HTTP request failed at {self.last_endpoint} ({type(exc).__name__}); retry later.") from exc
         try:
+            # requests may follow ordinary public redirects. Attribute the
+            # actual response status to the final endpoint, never the catalogue.
+            final=getattr(response,"url",None) or url
+            self.last_endpoint=safe_endpoint(final)
+            host=urlsplit(final).hostname or urlsplit(url).hostname
             self.remaining()
             status = response.status_code
             if status >= 400:
-                detail = f"HTTP {status} at {self.last_endpoint}."
+                detail = ""
                 if status == 429:
                     retry=response.headers.get("Retry-After")
                     try:
                         seconds=float(retry)
+                        if not (0 <= seconds < float("inf")):raise ValueError("invalid Retry-After")
                     except (TypeError,ValueError):
                         try:
                             seconds=parsedate_to_datetime(retry).timestamp()-time.time()
                         except (TypeError,ValueError,OverflowError):
                             seconds=60
-                    if host in provider_intervals:
+                    # Preserve process-wide pause for paced public providers.
+                    # Sanitize the server header: never echo arbitrary content.
+                    if host in ("www.loc.gov","loc.gov","openapi.bnf.fr","gallica.bnf.fr","openlibrary.org",
+                                "archive.org","www.gutenberg.org","standardebooks.org","memo.doabooks.org","open.umn.edu"):
                         with self._pacing_lock:
                             self._blocked_until[host]=time.monotonic()+max(1,seconds)
-                    detail += " Provider rate limit. " + (f"Retry-After: {retry}." if retry else "Wait at least one minute before retrying.")
+                    retry_label=str(int(max(1,seconds))) if retry else ""
+                    detail += " Provider rate limit. " + (f"Retry-After: {retry_label} seconds." if retry_label else "Wait at least one minute before retrying.")
                 elif status in (401, 403):
                     detail += " Access denied or authentication required; no bypass attempted."
-                    if host.endswith("loc.gov"):
-                        detail += " Library of Congress public API may be blocking this network; open the item or catalogue in your browser and retry later."
-                    elif host=="gallica.bnf.fr":
+                    if host=="gallica.bnf.fr":
                         detail += " Gallica refused this file request. You may open the source record or explicitly select another offered format."
                     elif host in ("library.oapen.org","memo.oapen.org"):
                         detail += " OAPEN refused this published link; open the source record or retry later."
                 elif status in (404, 410):
-                    detail += " Endpoint not available; the provider may have moved it."
+                    detail += " Missing or stale link; the provider may have moved it. Open the source record."
                 elif status >= 500:
                     detail += " Provider server error; retry later."
-                raise SourceError(detail)
+                raise ProviderHTTPError(status,self.last_endpoint,detail.strip())
             if stream:
                 return response
             chunks = []
@@ -231,7 +313,7 @@ class PoliteClient:
             return SearchResponse(b"".join(chunks), response.url, dict(response.headers))
         except requests.RequestException as exc:
             check_cancel(self.cancel)
-            raise SourceError(f"Transfer interrupted at {self.last_endpoint}: {exc}. Retry later.") from exc
+            raise SourceError(f"Transfer interrupted at {self.last_endpoint} ({type(exc).__name__}). Retry later.") from exc
         finally:
             if not stream or 'status' not in locals() or status >= 400 or self.cancel.is_set():
                 response.close()
@@ -281,6 +363,14 @@ class CatalogDB:
                 self.conn.execute(f"ALTER TABLE books ADD COLUMN {column} TEXT")
         self.conn.execute("UPDATE books SET metadata_path=local_path, metadata_sha256=sha256, local_path=NULL, sha256=NULL WHERE lower(local_path) LIKE '%.json'")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical ON books(canonical_key)")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS acquisition_evidence (
+            source TEXT NOT NULL, external_id TEXT NOT NULL, path TEXT NOT NULL,
+            digest TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT NOT NULL,
+            size INTEGER, mtime_ns INTEGER,
+            PRIMARY KEY(source,external_id,path,digest))""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS acquisition_attempts (
+            id INTEGER PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL,
+            state TEXT NOT NULL, evidence TEXT NOT NULL, recorded_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
         self.conn.commit()
 
     def close(self):
@@ -292,21 +382,127 @@ class CatalogDB:
     def __exit__(self, *args):
         self.close()
 
+    def _evidence(self,row):
+        return self.conn.execute("""SELECT * FROM acquisition_evidence
+            WHERE source=? AND external_id=? AND path=? AND digest=?""",
+            (row["source"],row["external_id"],row["local_path"],row["sha256"])).fetchone()
+
+    @staticmethod
+    def _same_stat(path,evidence):
+        try:
+            st=Path(path).stat()
+            return st.st_size==evidence["size"] and st.st_mtime_ns==evidence["mtime_ns"]
+        except OSError:return False
+
+    @staticmethod
+    def _hash(path,cancel=None):
+        h=hashlib.sha256()
+        with Path(path).open("rb") as stream:
+            for chunk in iter(lambda:stream.read(1024*1024),b""):
+                check_cancel(cancel);h.update(chunk)
+        return h.hexdigest()
+
+    def _store_evidence(self,book,path,digest,evidence):
+        st=Path(path).stat()
+        self.conn.execute("""INSERT OR REPLACE INTO acquisition_evidence
+            (source,external_id,path,digest,state,evidence,size,mtime_ns) VALUES(?,?,?,?,?,?,?,?)""",
+            (book.source,book.external_id,str(path),digest,evidence["state"],json.dumps(evidence,ensure_ascii=False),
+             st.st_size,st.st_mtime_ns))
+
+    def record_attempts(self,book,commit=True,include_success=False):
+        attempts=book.metadata.pop("acquisition_attempts",[])
+        for evidence in attempts:
+            if evidence["state"] in identity.ACCEPTED and not include_success:continue
+            self.conn.execute("""INSERT INTO acquisition_attempts(source,external_id,state,evidence)
+                VALUES(?,?,?,?)""",(book.source,book.external_id,evidence["state"],json.dumps(evidence,ensure_ascii=False)))
+        if commit:self.conn.commit()
+
     def rows(self):
-        return [dict(r) for r in self.conn.execute("SELECT * FROM books ORDER BY title COLLATE NOCASE")]
+        rows=[dict(r) for r in self.conn.execute("SELECT * FROM books ORDER BY title COLLATE NOCASE")]
+        for row in rows:
+            if row["source"] in identity.AFFECTED and row["local_path"]:
+                ev=self._evidence(row)
+                state="legacy" if ev is None else ev["state"] if self._same_stat(row["local_path"],ev) else "changed"
+                row["identity_status"]=identity.LABELS.get(state,state)
+                if ev is not None:row["identity_evidence"]=json.loads(ev["evidence"])
+            if row["source"] in identity.AFFECTED:
+                attempt=self.conn.execute("""SELECT evidence FROM acquisition_attempts
+                    WHERE source=? AND external_id=? ORDER BY id DESC LIMIT 1""",(row["source"],row["external_id"])).fetchone()
+                if attempt:row["latest_acquisition_attempt"]=json.loads(attempt[0])
+        return rows
 
-    def exists_source_id(self, source, external_id, extension=None):
-        row = self.conn.execute("SELECT local_path, sha256 FROM books WHERE source=? AND external_id=?",
-                                (source, external_id)).fetchone()
-        return bool(row and row[0] and row[1] and Path(row[0]).is_file()
-                    and Path(row[0]).suffix.lower() != ".json"
-                    and (extension is None or Path(row[0]).suffix.lower() == "." + extension))
+    def _eligible_duplicate(self,row,cancel=None):
+        path=row["local_path"]
+        if not path or not row["sha256"] or not Path(path).is_file() or Path(path).suffix.lower()==".json":
+            return False
+        if row["source"] not in identity.AFFECTED:return True
+        ev=self._evidence(row)
+        if ev is None or ev["state"] not in identity.ACCEPTED or not self._same_stat(path,ev):return False
+        try:return self._hash(path,cancel)==row["sha256"]
+        except OSError:return False
 
-    def exists_duplicate(self, canonical_key):
-        rows = self.conn.execute("SELECT local_path, sha256 FROM books WHERE canonical_key=?", (canonical_key,))
-        return any(r[0] and r[1] and Path(r[0]).is_file() and Path(r[0]).suffix.lower() != ".json" for r in rows)
+    def exists_source_id(self, source, external_id, extension=None, cancel=None):
+        row=self.conn.execute("SELECT * FROM books WHERE source=? AND external_id=?",(source,external_id)).fetchone()
+        return bool(row and (extension is None or Path(row["local_path"] or "").suffix.lower()=="."+extension)
+                    and self._eligible_duplicate(row,cancel))
+
+    def exists_duplicate(self, canonical_key, cancel=None):
+        rows=self.conn.execute("SELECT * FROM books WHERE canonical_key=?",(canonical_key,)).fetchall()
+        return any(self._eligible_duplicate(r,cancel) for r in rows)
+
+    def review_existing(self,book,cancel=None):
+        """Only an explicit download reviews relevant legacy EPUBs. Never scans all files."""
+        if book.source not in identity.AFFECTED:return
+        row=self.conn.execute("SELECT * FROM books WHERE source=? AND external_id=?",(book.source,book.external_id)).fetchone()
+        if not row or not row["local_path"] or not row["sha256"]:return
+        path=Path(row["local_path"])
+        existing=self._evidence(row)
+        if not path.is_file() or (existing is not None and existing["state"]!="legacy"):return
+        check_cancel(cancel)
+        # Link a legacy association to an explicitly rejected edition only
+        # when its prior persisted provenance names that exact Archive item.
+        # Never assume an unreviewed PDF is wrong merely from its title.
+        if path.suffix.lower() not in (".epub",".kepub"):
+            prior=json.loads(existing["evidence"]) if existing is not None else {}
+            archive_id=prior.get("legacy_archive_identifier")
+            if archive_id and any(r.get("archive_identifier")==archive_id and r["state"] in ("ancillary","mismatch","inconclusive")
+                                  for r in book.metadata.get("identity_rejections",[])):
+                if self._hash(path,cancel)==row["sha256"]:
+                    ev=identity.assessment(book,"inconclusive","Legacy file linked to a now-rejected Archive item",
+                                           {"archive_identifier":archive_id})
+                    ev.update(path=str(path),sha256=row["sha256"],legacy_review=True)
+                    self._store_evidence(book,path,row["sha256"],ev)
+                    self.conn.commit()
+            return
+        try:
+            digest=self._hash(path,cancel)
+            if digest!=row["sha256"]:return
+            ev=identity.assess(book,{"format":path.suffix[1:].lower(),"role":"candidate","attested":False},path,cancel=cancel)
+            # Embedded title/creator assessment only; historical licence and
+            # acquisition provenance remain in the original association.
+            ev.update(path=str(path),sha256=digest,legacy_review=True)
+            self._store_evidence(book,path,digest,ev)
+            self.conn.commit()
+        except OSError:return
 
     def upsert_book(self, book: BookRecord, local_path: Path | None, sha256: str | None) -> None:
+        with self.conn:
+            self._upsert_book(book,local_path,sha256)
+
+    def _upsert_book(self, book, local_path, sha256):
+        # Preserve the old association's provenance before search metadata
+        # refresh or replacement; no content scan or file modification.
+        if book.source in identity.AFFECTED:
+            prior=self.conn.execute("SELECT * FROM books WHERE source=? AND external_id=?",(book.source,book.external_id)).fetchone()
+            if prior and prior["local_path"] and prior["sha256"] and not self._evidence(prior) and Path(prior["local_path"]).is_file():
+                old=identity.assessment(book,"legacy","Prior association preserved without identity assessment")
+                old.update(path=prior["local_path"],sha256=prior["sha256"])
+                try:
+                    old_meta=json.loads(prior["raw_json"] or "{}").get("metadata",{})
+                    old["legacy_archive_identifier"]=old_meta.get("archive_identifier") or (
+                        prior["external_id"] if prior["source"]=="internet_archive" else "")
+                except (AttributeError,TypeError,ValueError):pass
+                self._store_evidence(book,prior["local_path"],prior["sha256"],old)
         self.conn.execute(
             """
             INSERT INTO books (
@@ -336,18 +532,26 @@ class CatalogDB:
                 book.license_info,
                 str(local_path) if local_path and local_path.suffix.lower() != ".json" else None,
                 sha256 if local_path and local_path.suffix.lower() != ".json" else None,
-                json.dumps(asdict(book), ensure_ascii=False),
+                json.dumps({**asdict(book),"metadata":{k:v for k,v in book.metadata.items() if k not in ("acquisition_attempts","acquisition_saved")}}, ensure_ascii=False),
                 str(local_path) if local_path and local_path.suffix.lower() == ".json" else None,
                 sha256 if local_path and local_path.suffix.lower() == ".json" else None,
             ),
         )
-        self.conn.commit()
+        saved=book.metadata.pop("acquisition_saved",None) if local_path and local_path.suffix.lower()!=".json" else None
+        if saved and saved.get("sha256")==sha256 and saved.get("path")==str(local_path):
+            self._store_evidence(book,local_path,sha256,saved)
+        self.record_attempts(book,commit=False,include_success=bool(saved))
 
-    def unexported_books(self) -> list[tuple[int, str]]:
-        rows = self.conn.execute(
-            "SELECT id, local_path FROM books WHERE local_path IS NOT NULL AND exported_calibre = 0"
-        ).fetchall()
-        return [(r[0], r[1]) for r in rows]
+    def unexported_books(self, cancel=None) -> list[tuple[int, str]]:
+        rows=self.conn.execute("SELECT * FROM books WHERE local_path IS NOT NULL AND exported_calibre=0").fetchall()
+        eligible=[]
+        for row in rows:
+            check_cancel(cancel)
+            ev=self._evidence(row) if row["source"] in identity.AFFECTED else None
+            if ev is not None and ev["state"]!="legacy" and (ev["state"] not in identity.ACCEPTED or not self._eligible_duplicate(row,cancel)):
+                continue
+            eligible.append((row["id"],row["local_path"]))
+        return eligible
 
     def mark_exported(self, book_id: int) -> None:
         self.conn.execute("UPDATE books SET exported_calibre = 1 WHERE id = ?", (book_id,))
@@ -394,7 +598,7 @@ def availability(book):
 
 
 def download_candidate(book):
-    return availability(book) in ("offered","pending")
+    return book.source not in RETIRED_SOURCE_NAMES and availability(book) in ("offered","pending")
 
 
 def availability_label(book):
@@ -439,8 +643,48 @@ def _commit(temp, dest):
 
 
 def download_book(client, book, out_dir, preferred, save_metadata_only=False, progress=None):
+    """Single publication gate and bounded same-format alternatives."""
+    if not save_metadata_only:require_active_source(book.source)
+    book.metadata.pop("acquisition_attempts",None)
+    book.metadata.pop("acquisition_saved",None)
+    if not save_metadata_only:book.metadata.pop("provider_failure",None)
+    if save_metadata_only or book.source not in identity.AFFECTED:
+        return _download_one(client,book,out_dir,preferred,save_metadata_only,progress)
+    if not download_candidate(book):
+        book.metadata["acquisition_attempts"]=list(book.metadata.get("identity_rejections",[]))
+        return None
+    candidates=identity.candidate_list(book,preferred)
+    if not candidates:return None
+    attempts=list(book.metadata.get("identity_rejections",[]))
+    book.metadata["acquisition_attempts"]=attempts
+    for candidate in candidates:
+        check_cancel(client.cancel)
+        # Do not advance to a fallback on transport/rights denial. Only a
+        # failed identity gate permits a different independently eligible file.
+        try:
+            if candidate["format"] not in ("epub","kepub") and not candidate.get("attested"):
+                raise identity.IdentityRejected(identity.assessment(book,"inconclusive",
+                    "Provider evidence does not establish a primary publication; no file requested",candidate))
+            result=_download_one(client,book,out_dir,preferred,False,progress,candidate)
+        except identity.IdentityRejected as exc:
+            attempts.append(exc.assessment)
+            continue
+        except Cancelled:
+            raise
+        except Exception as exc:
+            attempts.append(identity.assessment(book,"failed",diagnostic(exc),candidate))
+            raise
+        if result:
+            return result
+    if attempts:
+        raise identity.IdentityRejected(attempts[-1])
+    return None
+
+
+def _download_one(client, book, out_dir, preferred, save_metadata_only=False, progress=None, candidate=None):
     check_cancel(client.cancel)
-    choice = pick_format(book.formats, preferred) if download_candidate(book) else None
+    if not save_metadata_only:require_active_source(book.source)
+    choice = (candidate["format"],candidate["url"]) if candidate is not None else pick_format(book.formats, preferred) if download_candidate(book) else None
     if not save_metadata_only and not choice:
         return None
     root = Path(out_dir).resolve()
@@ -461,57 +705,54 @@ def download_book(client, book, out_dir, preferred, save_metadata_only=False, pr
                 digest.update(payload)
             else:
                 size=0
-                for hop in range(2):
-                    with client.get(url, stream=True) as resp:
-                        chunks=iter(resp.iter_content(chunk_size=65536))
-                        first=bytearray()
-                        while len(first)<4096:
-                            try:
-                                chunk=next(chunks)
-                            except StopIteration:
-                                break
-                            check_cancel(client.cancel)
-                            first.extend(chunk)
-                        prefix=bytes(first).lstrip()
-                        lower=prefix.lower()
-                        ctype=getattr(resp,"headers",{}).get("Content-Type","").lower()
-                        html="text/html" in ctype or b"<html" in lower or b"<!doctype html" in lower
-                        if book.source=="standard_ebooks" and ext in ("epub","kepub","azw3") and html:
-                            if hop:
-                                raise ValueError("Standard Ebooks returned a second web page instead of the book. Open the source in your browser.")
-                            from .sources.standard_ebooks import public_download_target
-                            page=bytearray(first)
-                            for chunk in chunks:
-                                check_cancel(client.cancel)
-                                page.extend(chunk)
-                                if len(page)>512*1024:
-                                    raise ValueError("Standard Ebooks download page too large; use the source page in your browser.")
-                            url=public_download_target(getattr(resp,"url",url),bytes(page))
-                            continue
-                        if not first:
-                            raise ValueError("Repository returned an empty file.")
-                        if ext=="pdf" and not prefix.startswith(b"%PDF-"):
-                            raise ValueError(f"Repository returned {ctype or 'non-PDF content'}, not a PDF. Open the source record.")
-                        if ext in ("epub","kepub") and not prefix.startswith(b"PK\x03\x04"):
-                            raise ValueError(f"Repository returned {ctype or 'non-EPUB content'}, not an EPUB archive. Open the source record.")
-                        if ext=="azw3" and bytes(first)[60:68]!=b"BOOKMOBI":
-                            raise ValueError("Repository did not return a Kindle book.")
-                        if ext=="html" and any(marker in lower for marker in (b"<title>just a moment",b"cf-challenge",b"captcha challenge",b"<title>access denied")):
-                            raise ValueError("Provider returned an access challenge instead of the requested page.")
-                        if ext=="txt" and (html or "application/json" in ctype or "application/xml" in ctype or lower.startswith(b"<?xml")):
-                            raise ValueError("Repository returned a web/API response instead of plain text.")
-                        last_report=time.monotonic()
-                        for chunk in chain((bytes(first),),chunks):
-                            check_cancel(client.cancel)
-                            if not chunk: continue
-                            fh.write(chunk)
-                            digest.update(chunk)
-                            size+=len(chunk)
-                            now=time.monotonic()
-                            if progress and now-last_report>=0.5:
-                                progress(size)
-                                last_report=now
-                        break
+                options={}
+                if candidate is not None:
+                    from .sources.open_access import allowed_url
+                    def redirect_check(value):
+                        if not allowed_url(value):return False
+                        host=urlsplit(value).hostname.lower()
+                        return book.source=="open_textbook_library" or host=="archive.org" or host.endswith(".archive.org")
+                    options["redirect_check"]=redirect_check
+                with client.get(url, stream=True, **options) as resp:
+                    response_url=getattr(resp,"url","") or url
+                    if "redirect_check" in options and not options["redirect_check"](response_url):
+                        raise SourceError("Unsafe publication response URL.")
+                    chunks=iter(resp.iter_content(chunk_size=65536))
+                    first=bytearray()
+                    while len(first)<4096:
+                        try:
+                            chunk=next(chunks)
+                        except StopIteration:
+                            break
+                        check_cancel(client.cancel)
+                        first.extend(chunk)
+                    prefix=bytes(first).lstrip()
+                    lower=prefix.lower()
+                    ctype=getattr(resp,"headers",{}).get("Content-Type","").lower()
+                    html="text/html" in ctype or "application/xhtml+xml" in ctype or b"<html" in lower or b"<!doctype html" in lower
+                    if not first:
+                        raise ValueError("Repository returned an empty file.")
+                    if ext=="pdf" and not prefix.startswith(b"%PDF-"):
+                        raise ValueError(f"Repository returned {ctype or 'non-PDF content'}, not a PDF. Open the source record.")
+                    if ext in ("epub","kepub") and not prefix.startswith(b"PK\x03\x04"):
+                        raise ValueError(f"Repository returned {ctype or 'non-EPUB content'}, not an EPUB archive. Open the source record.")
+                    if ext=="azw3" and bytes(first)[60:68]!=b"BOOKMOBI":
+                        raise ValueError("Repository did not return a Kindle book.")
+                    if ext=="html" and any(marker in lower for marker in (b"<title>just a moment",b"cf-challenge",b"captcha challenge",b"<title>access denied")):
+                        raise ValueError("Provider returned an access challenge instead of the requested page.")
+                    if ext=="txt" and (html or "application/json" in ctype or "application/xml" in ctype or lower.startswith(b"<?xml")):
+                        raise ValueError("Repository returned a web/API response instead of plain text.")
+                    last_report=time.monotonic()
+                    for chunk in chain((bytes(first),),chunks):
+                        check_cancel(client.cancel)
+                        if not chunk: continue
+                        fh.write(chunk)
+                        digest.update(chunk)
+                        size+=len(chunk)
+                        now=time.monotonic()
+                        if progress and now-last_report>=0.5:
+                            progress(size)
+                            last_report=now
                 if not size:
                     raise ValueError("Repository did not return a usable file.")
                 if ext in ("epub","kepub"):
@@ -524,7 +765,12 @@ def download_book(client, book, out_dir, preferred, save_metadata_only=False, pr
                             container=epub.getinfo("META-INF/container.xml")
                             if container.file_size>128*1024:
                                 raise ValueError("EPUB container descriptor exceeds the safety limit.")
-                            root=fromstring(epub.read(container))
+                            raw_container=epub.read(container)
+                            if candidate is not None:
+                                upper=raw_container.replace(b"\x00",b"").upper()
+                                if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+                                    raise ValueError("EPUB container contains forbidden declarations.")
+                            root=fromstring(raw_container)
                             paths=[node.get("full-path","") for node in root.iter() if node.tag.rsplit("}",1)[-1]=="rootfile"]
                             if not paths or not all(name and name in epub.namelist() for name in paths):
                                 raise ValueError("EPUB contains no valid publication rootfile.")
@@ -533,7 +779,32 @@ def download_book(client, book, out_dir, preferred, save_metadata_only=False, pr
             fh.flush()
             os.fsync(fh.fileno())
         check_cancel(client.cancel)
-        return _commit(Path(temp), dest), digest.hexdigest()
+        evidence=None
+        if candidate is not None:
+            evidence=identity.assess(book,candidate,Path(temp),response_url,client.cancel)
+            if evidence["state"] not in identity.ACCEPTED:
+                raise identity.IdentityRejected(evidence)
+            check_cancel(client.cancel)
+        target=_commit(Path(temp), dest)
+        sha=digest.hexdigest()
+        if evidence is not None:
+            evidence.update(path=str(target),sha256=sha)
+            book.metadata["acquisition_saved"]=evidence
+            book.metadata["acquisition_attempts"].append(evidence)
+            book.license_info=candidate.get("rights") or book.license_info
+            if candidate.get("archive_identifier"):
+                book.metadata["archive_identifier"]=candidate["archive_identifier"]
+        return target,sha
+    except identity.IdentityRejected:
+        raise
+    except (SourceError, ValueError) as exc:
+        if not save_metadata_only:
+            failure_context(exc,book,"File acquisition",ext,choice[1])
+        raise
+    except requests.RequestException as exc:
+        check_cancel(client.cancel)
+        err=SourceError(f"Transfer interrupted ({type(exc).__name__}); retry later.")
+        raise failure_context(err,book,"File acquisition",ext,choice[1]) from exc
     finally:
         Path(temp).unlink(missing_ok=True)
 
@@ -545,7 +816,7 @@ def export_to_calibre(db, calibre_library, cancel=None, report=print):
     if not (Path(calibre_library) / "metadata.db").is_file():
         raise ValueError("Choose an existing Calibre library folder containing metadata.db.")
     failures = 0
-    for book_id, path_str in db.unexported_books():
+    for book_id, path_str in db.unexported_books(cancel):
         check_cancel(cancel)
         path = Path(path_str)
         if not path.is_file() or path.suffix.lower() == ".json":

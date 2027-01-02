@@ -8,7 +8,7 @@ import unittest
 from .. import core
 from ..search import search_many
 from ..sources import ADAPTERS, resolve_formats
-from ..sources import internet_archive, standard_ebooks, openstax, gallica, oapen, open_library, loc
+from ..sources import internet_archive, openstax, gallica, open_library
 
 class LocalHandler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -146,19 +146,6 @@ class Adapters(unittest.TestCase):
         self.assertEqual(len(books),10)
         self.assertEqual(sum(bool(b.formats) for b in books),2)
 
-    def test_public_standard_catalogue_and_selected_file(self):
-        client=FixtureClient(FixtureResponse(content=b'<html><a href="/ebooks/author/title">Title</a><a href="https://other.example/ebooks/author/title">Fake</a></html>'))
-        books=standard_ebooks.search(client,"title",5)
-        self.assertEqual(len(books),1)
-        self.assertEqual(client.calls[0][0],"https://standardebooks.org/ebooks")
-        self.assertEqual(client.calls[0][1]["query"],"title")
-        self.assertTrue(books[0].metadata["format_lookup_pending"])
-        detail=FixtureResponse(content=b'<a href="/ebooks/author/title/downloads/book.epub">Get book</a><a href="https://other.example/fake.pdf">Fake</a>')
-        book=resolve_formats(FixtureClient(detail),books[0])
-        self.assertEqual(set(book.formats),{"epub"})
-        self.assertFalse(book.metadata["format_lookup_pending"])
-        with self.assertRaises(core.SourceError):
-            standard_ebooks.search(FixtureClient(FixtureResponse(content=b"<html>Challenge</html>")),"x")
 
     def test_gallica_new_gateway_diagnostic(self):
         xml=b'<srw:searchRetrieveResponse xmlns:srw="http://www.loc.gov/zing/srw/" xmlns:d="http://www.loc.gov/zing/srw/diagnostic/"><srw:diagnostics><d:diagnostic><d:message>Bad query</d:message></d:diagnostic></srw:diagnostics></srw:searchRetrieveResponse>'
@@ -177,10 +164,8 @@ class Adapters(unittest.TestCase):
         self.assertFalse(books[1].formats)
         self.assertEqual(client.calls[0][0],openstax.CATALOG)
 
-    def test_smaller_open_library_and_loc_requests(self):
+    def test_smaller_open_library_requests(self):
         c=FixtureClient(FixtureResponse({"docs":[]}))
         open_library.search(c,"books");self.assertIn("fields",c.calls[0][1])
-        c=FixtureClient(FixtureResponse({"results":[]}))
-        loc.search(c,"books");self.assertEqual(c.calls[0][1]["at"],"results,pagination")
 
 if __name__=="__main__":unittest.main(verbosity=2)

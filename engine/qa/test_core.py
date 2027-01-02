@@ -68,25 +68,22 @@ class LibralinaTests(unittest.TestCase):
             self.assertFalse(list(Path(tmp).rglob("*.part")))
             self.assertFalse(list(Path(tmp).rglob("*.pdf")))
 
-    def test_seven_live_adapter_fixtures(self):
-        standard=b'<html><a href="/ebooks/writer/book">Book</a></html>'
+    def test_five_live_adapter_fixtures(self):
         gallica=b'<root xmlns:srw="http://www.loc.gov/zing/srw/" xmlns:dc="http://purl.org/dc/elements/1.1/"><srw:recordData><dc:title>Book</dc:title><dc:identifier>https://gallica.bnf.fr/ark:/12148/bpt6k1</dc:identifier></srw:recordData></root>'
         fixtures={
-            "standard_ebooks":[Response(content=standard)],
             "internet_archive":[Response({"response":{"docs":[{"identifier":"one","title":"Book","licenseurl":"https://creativecommons.org/licenses/by/4.0/"}]}}),Response({"metadata":{"licenseurl":"https://creativecommons.org/licenses/by/4.0/"},"files":[{"name":"book.pdf"},{"name":"private.epub","private":True}]})],
             "wikisource":[Response({"query":{"search":[{"pageid":1,"title":"Book"}]}})],
             "gallica":[Response(content=gallica)],
-            "loc":[Response({"results":[{"title":"Book","id":"id","url":"https://example.org"}]})],
             "openstax":[Response({"books":[{"id":1,"title":"Book","book_state":"live","pdf_url":"https://assets.openstax.org/book.pdf"}]})],
             "open_library":[Response({"docs":[{"title":"Book","key":"/works/1","ia":["one"]}]})],
         }
-        self.assertEqual(set(fixtures),set(ADAPTERS)-{"gutenberg","oapen"})
+        self.assertEqual(set(fixtures),set(ADAPTERS)-{"gutenberg","doab","open_textbook_library"})
         for name,responses in fixtures.items():
             with self.subTest(name=name):
                 books=ADAPTERS[name](Client(*responses),"Book",5)
                 self.assertEqual(len(books),1)
                 self.assertEqual(books[0].source,name)
-                if name in ("open_library","gallica","loc","standard_ebooks"):
+                if name in ("open_library","gallica"):
                     self.assertFalse(core.available_formats(books[0]))
                 else:
                     self.assertTrue(core.available_formats(books[0]))

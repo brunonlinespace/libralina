@@ -2,7 +2,7 @@
   "schema": 2,
   "id": "libralina",
   "name": "Libralina",
-  "version": "0.0.8",
+  "version": "0.1.2",
   "foundation_version": "0.0.2",
   "package": "libralina",
   "api_version": 3,

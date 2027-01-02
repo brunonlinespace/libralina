@@ -11,7 +11,8 @@ from .core import (CatalogDB, PoliteClient, FORMAT_PRIORITY, Cancelled, check_ca
                    download_book, export_to_calibre, available_formats, diagnostic, LOOKUP_BUDGET,
                    availability_label, download_candidate, unavailable_reason, public_url)
 from .sources import ADAPTERS, resolve_formats
-from .search import search_many, NAMES
+from .search import search_many, NAMES, source_display_name
+from .identity import format_assessment
 
 ROLE = Qt.ItemDataRole.UserRole
 
@@ -43,16 +44,16 @@ class Worker(QThread):
                     if not include_unavailable:
                         self.activity.emit("Showing offered files and records requiring format checks; known metadata-only and lending records are excluded.")
                     def report(active,done,total):
-                        label="Searching " + ", ".join(NAMES[key] for key in active) if active else "Search finished"
+                        label="Searching " + ", ".join(source_display_name(key) for key in active) if active else "Search finished"
                         self.progress.emit((f"{done}/{total} — {label}",done,total))
                     for result in search_many(query,sources,limit,self.cancel,progress=report,include_unavailable=include_unavailable,note=self.activity.emit):
                         self.activity.emit(result.summary())
                         if result.error:
                             failures+=1
-                            self.problem.emit(f"{NAMES[result.source]} — {result.error}")
+                            self.problem.emit(f"{source_display_name(result.source)} — {result.error}")
                         for warning in result.warnings:
                             failures+=1
-                            self.problem.emit(f"{NAMES[result.source]} — {warning}")
+                            self.problem.emit(f"{source_display_name(result.source)} — {warning}")
                         for book in result.books:
                             check_cancel(self.cancel)
                             key=book.source,book.external_id
@@ -72,13 +73,15 @@ class Worker(QThread):
                                 # Use a short metadata budget, even though a file
                                 # transfer may legitimately take much longer.
                                 with PoliteClient(cancel=self.cancel,budget=LOOKUP_BUDGET) as lookup:
-                                    book=resolve_formats(lookup,deepcopy(book))
+                                    book=deepcopy(book)
+                                    book=resolve_formats(lookup,book)
                                 db.upsert_book(book,None,None)
                                 self.result.emit(("book_update",book))
+                            if not metadata:db.review_existing(book,self.cancel)
                             choice=pick_format(book.formats,preferred)
-                            if not metadata and choice and db.exists_source_id(book.source,book.external_id,choice[0]):
+                            if not metadata and choice and db.exists_source_id(book.source,book.external_id,choice[0],self.cancel):
                                 self.activity.emit(f"Already saved: {book.title}")
-                            elif not metadata and skip and db.exists_duplicate(book.canonical_key) and not db.exists_source_id(book.source,book.external_id):
+                            elif not metadata and skip and db.exists_duplicate(book.canonical_key,self.cancel) and not db.exists_source_id(book.source,book.external_id,cancel=self.cancel):
                                 self.activity.emit(f"Skipped duplicate title/author: {book.title}")
                             else:
                                 saved=download_book(client,book,self.folder/"files",preferred,metadata,
@@ -86,14 +89,20 @@ class Worker(QThread):
                                 if saved is None:
                                     raise ValueError(unavailable_reason(book,preferred))
                                 path,sha=saved
+                                evidence=book.metadata.get("acquisition_saved")
                                 db.upsert_book(book,path,sha)
+                                if evidence:self.activity.emit(format_assessment(evidence))
                                 self.activity.emit(f"Saved {path} — SHA-256 {sha}")
+                                if not metadata:self.result.emit(("book_update",book))
                         except Cancelled:
                             raise
                         except Exception as exc:
                             check_cancel(self.cancel)
+                            db.record_attempts(book)
                             failures += 1
                             self.problem.emit(f"{NAMES.get(book.source,book.source)} — {book.title}: {diagnostic(exc)}")
+                            if book.metadata.get("provider_failure"):
+                                self.result.emit(("book_update",book))
                         self.progress.emit((f"Processed {index}/{len(books)}",index,len(books)))
                 else:
                     export_to_calibre(db,self.payload,self.cancel,self.activity.emit)
@@ -140,7 +149,7 @@ class LibralinaController:
         self.update_controls()
 
     def save_operational_settings(self):
-        for key,value in (("limit",self.limit.value()),("sources",json.dumps(self.sources)),("format",self.format_choice.currentData()),
+        for key,value in (("limit",self.limit.value()),("sources",json.dumps([k for k in ADAPTERS if k in self.sources])),("format",self.format_choice.currentData()),
                           ("skip_duplicates",self.skip_duplicates.isChecked()),("metadata_only",self.metadata_only.isChecked()),
                           ("include_unavailable",self.include_unavailable.isChecked()),
                           ("folder",self.folder.text()),("query",self.query_edit.text())):
@@ -149,6 +158,10 @@ class LibralinaController:
 
     def source_label(self):
         self.sources_action.setText(f"Repositories ({len(self.sources)}/{len(ADAPTERS)})…")
+        if not self.sources and not self.worker:
+            self.status_message.setText("Choose repositories to search.")
+        elif self.sources and self.status_message.text()=="Choose repositories to search.":
+            self.status_message.setText("Ready")
 
     def choose_sources(self):
         if self.worker:
@@ -210,6 +223,8 @@ class LibralinaController:
             self.record_error(f"Cannot read library: {exc}")
 
     def start_search(self):
+        self.sources=[key for key in ADAPTERS if key in self.sources]
+        self.source_label()
         if self.worker or self._closing or not self.query_edit.text().strip() or not self.sources:
             return
         self.results.clear()
@@ -307,7 +322,9 @@ class LibralinaController:
             local=book.get("local_path") or ""
             meta=book.get("metadata_path") or ""
             status="Downloaded" if local and Path(local).is_file() else "Missing file" if local else "Metadata saved" if meta and Path(meta).is_file() else "Metadata"
-            row=QTreeWidgetItem([book["title"],", ".join(json.loads(book["authors"])),NAMES.get(book["source"],book["source"]),status,local or meta])
+            if local and Path(local).is_file() and book.get("identity_status"):
+                status=book["identity_status"]
+            row=QTreeWidgetItem([book["title"],", ".join(json.loads(book["authors"])),source_display_name(book["source"]),status,local or meta])
             row.setData(0,ROLE,book)
             self.library.addTopLevelItem(row)
         self.update_counts()

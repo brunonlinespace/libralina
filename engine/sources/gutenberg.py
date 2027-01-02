@@ -12,10 +12,12 @@ ABOUT="{"+NS["rdf"]+"}about"
 
 def records(path):
     with path.open("r",encoding="utf-8-sig",newline="") as stream:
-        reader=csv.DictReader(stream)
+        reader=csv.DictReader(stream, strict=True)
         if not {"Text#","Type","Title","Authors","Language"}.issubset(reader.fieldnames or []):
             raise SourceError("Unexpected Gutenberg CSV header; expected official pg_catalog.csv.")
         for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise SourceError("Gutenberg CSV contains a malformed record.")
             ident=(row.get("Text#") or "").strip()
             title=(row.get("Title") or "").strip()
             if not ident.isdecimal() or not title or (row.get("Type") or "").casefold()!="text":

@@ -5,6 +5,7 @@ from threading import Event
 from .core import CatalogDB, PoliteClient, FORMAT_PRIORITY, download_book, export_to_calibre, pick_format, diagnostic, LOOKUP_BUDGET, availability_label, unavailable_reason, download_candidate
 from .sources import ADAPTERS, resolve_formats
 from .search import search_many
+from .identity import format_assessment
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description="Libralina — multi-repository book search and diagnostics")
@@ -58,19 +59,24 @@ def main(argv=None):
                             with PoliteClient(cancel=cancel,budget=LOOKUP_BUDGET) as lookup:
                                 book=resolve_formats(lookup,book)
                             db.upsert_book(book,None,None)
+                        if not args.metadata_only:db.review_existing(book,cancel)
                         choice=pick_format(book.formats,args.formats)
-                        if not args.metadata_only and choice and db.exists_source_id(book.source,book.external_id,choice[0]):
+                        if not args.metadata_only and choice and db.exists_source_id(book.source,book.external_id,choice[0],cancel):
                             continue
-                        if not args.metadata_only and args.skip_duplicates and db.exists_duplicate(book.canonical_key) and not db.exists_source_id(book.source,book.external_id):
+                        if not args.metadata_only and args.skip_duplicates and db.exists_duplicate(book.canonical_key,cancel) and not db.exists_source_id(book.source,book.external_id,cancel=cancel):
                             continue
                         saved=download_book(client,book,folder/"files",args.formats,args.metadata_only)
                         if not saved:
+                            db.record_attempts(book)
                             print(unavailable_reason(book,args.formats))
                             failures+=1
                             continue
+                        evidence=book.metadata.get("acquisition_saved")
                         db.upsert_book(book,*saved)
+                        if evidence:print(format_assessment(evidence))
                         print(f"Saved {saved[0]} — SHA-256 {saved[1]}")
                     except Exception as exc:
+                        db.record_attempts(book)
                         print(f"Download failed: {diagnostic(exc)}")
                         failures+=1
             if args.calibre_library:

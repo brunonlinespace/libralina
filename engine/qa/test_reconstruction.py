@@ -9,7 +9,7 @@ from threading import Event
 from time import time
 from unittest.mock import patch
 from .. import core
-from ..sources import gutenberg,oapen,standard_ebooks,loc,open_library,internet_archive,gallica,resolve_formats
+from ..sources import gutenberg,open_library,internet_archive,gallica,resolve_formats
 from ..search import search_many
 from ..catalogs import search_catalogue
 
@@ -78,13 +78,13 @@ class Reconstruction(unittest.TestCase):
             self.assertEqual(gutenberg.search(client,"history",5)[0].title,"World History")
             self.assertEqual(path.read_bytes(),original)
             self.assertIn("previous local snapshot",client.warnings[0])
-            self.assertEqual(list(Path(tmp).iterdir()),[path])
+            self.assertEqual(set(Path(tmp).iterdir()),{path,Path(str(path)+".lock")})
 
     def test_cold_bad_export_is_not_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(core.SourceError,"Unexpected Gutenberg CSV header"):
                 gutenberg.search(Client(Response(b"error"),cache=tmp),"history",5)
-            self.assertFalse(list(Path(tmp).iterdir()))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()],["gutenberg-v1.sqlite.lock"])
 
     def test_catalogue_cancel_cleans_partial_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -97,39 +97,10 @@ class Reconstruction(unittest.TestCase):
             client.responses=iter([StopResponse()])
             with self.assertRaises(core.Cancelled):
                 gutenberg.search(client,"pride",5)
-            self.assertFalse(list(Path(tmp).iterdir()))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()],["gutenberg-v1.sqlite.lock"])
 
-    def test_oapen_marc_explicit_fulltext_and_offline(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            client=Client(Response(MARC),cache=tmp)
-            records=oapen.search(client,"history",5)
-            self.assertEqual(records[0].external_id,"20.500.12657/123")
-            self.assertEqual(records[0].formats["pdf"],"https://library.oapen.org/bitstream/handle/20.500.12657/123/book.pdf")
-            self.assertEqual(client.calls[0][0],oapen.CATALOG)
-            self.assertEqual(oapen.search(Client(cache=tmp),"Europe",5)[0].title,"History in Europe")
 
-    def test_oapen_handle_not_promoted_into_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            xml=MARC.replace(b'https://library.oapen.org/bitstream/handle/20.500.12657/123/book.pdf',b'https://library.oapen.org/handle/20.500.12657/123')
-            self.assertFalse(oapen.search(Client(Response(xml),cache=tmp),"history",5)[0].formats)
 
-    def test_standard_ebooks_public_refresh_then_binary(self):
-        url="https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice/downloads/jane-austen_pride-and-prejudice.epub"
-        page=b'<html><title>Your Download Has Started!</title><meta http-equiv="refresh" content="0; url=?source=download"></html>'
-        book=core.BookRecord("standard_ebooks","1","Pride and Prejudice",formats={"epub":url})
-        payload=epub_bytes()
-        with tempfile.TemporaryDirectory() as tmp:
-            client=Client(Response(page,headers={"Content-Type":"text/html"}),Response(payload))
-            path,_=core.download_book(client,book,tmp,("epub",))
-            self.assertEqual(path.read_bytes(),payload)
-            self.assertEqual([c[0] for c in client.calls],[url,url+"?source=download"])
-            self.assertFalse(list(Path(tmp).rglob("*.part")))
-    def test_standard_ebooks_no_cross_origin_or_challenge(self):
-        url="https://standardebooks.org/ebooks/a/b/downloads/a_b.epub"
-        for html in (b'<title>Your Download Has Started!</title><meta http-equiv="refresh" content="0; url=https://elsewhere.example/a.epub">',
-                     b'<html>Sign in</html><meta http-equiv="refresh" content="0; url=?source=download">'):
-            with self.assertRaises(core.SourceError):
-                standard_ebooks.public_download_target(url,html)
     def test_invalid_zip_not_accepted_as_epub(self):
         payload=io.BytesIO()
         with zipfile.ZipFile(payload,"w") as z:z.writestr("other.txt","not book")
@@ -145,7 +116,10 @@ class Reconstruction(unittest.TestCase):
         book=open_library.search(Client(Response(data={"docs":[doc]}),include=False),"pride",5)[0]
         self.assertEqual(book.metadata["ia"],["free","loan"])
         self.assertIn("ebook_access",book.metadata)
-        item=resolve_formats(Client(Response(data={"metadata":{},"files":[{"name":"private.pdf","private":True},{"name":"book.epub"}]})),book)
+        # 0.1.0 examines the bounded linked-edition set instead of stopping
+        # at the first extension; supply the second, restricted item too.
+        item=resolve_formats(Client(Response(data={"metadata":{"mediatype":"texts","title":"Pride"},"files":[{"name":"private.pdf","private":True},{"name":"book.epub"}]}),
+                                    Response(data={"metadata":{"access-restricted-item":True},"files":[{"name":"loan.pdf"}]})),book)
         self.assertEqual(item.formats,{"epub":"https://archive.org/download/free/book.epub"})
         self.assertEqual(item.metadata["archive_identifier"],"free")
         loan=open_library.search(Client(Response(data={"docs":[dict(doc,ebook_access="borrowable",editions={})]})),"pride",5)[0]
@@ -158,13 +132,6 @@ class Reconstruction(unittest.TestCase):
         item=resolve_formats(Client(Response(data={"metadata":{},"files":[{"name":"file.pdf"}]})),b)
         self.assertFalse(item.formats)
 
-    def test_loc_explicit_public_pdf_and_restricted(self):
-        b=loc.search(Client(Response(data={"results":[{"id":"https://www.loc.gov/item/123/","title":"Book"}]})),"book",5)[0]
-        self.assertTrue(b.metadata["format_lookup_pending"])
-        data={"item":{"rights_advisory":"No known restrictions"},"resources":[{"pdf":"https://tile.loc.gov/storage-services/book.pdf"}]}
-        self.assertEqual(resolve_formats(Client(Response(data=data)),b).formats,{"pdf":"https://tile.loc.gov/storage-services/book.pdf"})
-        b.metadata["format_lookup_pending"]=True
-        self.assertFalse(resolve_formats(Client(Response(data={**data,"access_restricted":True})),b).formats)
 
     def test_archive_filters_known_bad_and_focused_query(self):
         docs=[{"identifier":"loan","title":"bad","access-restricted-item":True},

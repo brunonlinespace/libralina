@@ -3,12 +3,13 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import dataclass, field
 from time import monotonic
 
-from .core import PoliteClient, Cancelled, check_cancel, diagnostic, SEARCH_BUDGET, BookRecord, download_candidate
+from .core import PoliteClient, Cancelled, check_cancel, diagnostic, SEARCH_BUDGET, BookRecord, download_candidate, RETIRED_SOURCE_NAMES, require_active_source
 from .sources import ADAPTERS
 from .catalogs import CATALOG_BUDGET
 
-NAMES = dict(gutenberg="Project Gutenberg",standard_ebooks="Standard Ebooks",internet_archive="Internet Archive",
-    wikisource="Wikisource",gallica="Gallica",loc="Library of Congress",oapen="OAPEN",openstax="OpenStax",open_library="Open Library")
+NAMES = dict(gutenberg="Project Gutenberg",internet_archive="Internet Archive",
+    wikisource="Wikisource",gallica="Gallica",openstax="OpenStax",open_library="Open Library",doab="DOAB",
+    open_textbook_library="Open Textbook Library")
 MAX_PARALLEL = 4
 
 @dataclass
@@ -27,10 +28,18 @@ class SourceResult:
         return f"{NAMES.get(self.source,self.source)}: {status} — {len(self.books)} result(s), {self.elapsed:.1f}s, {self.requests} HTTP call(s)" + (f" — {self.omitted} known non-downloadable result(s) omitted" if self.omitted else "") + (f" — {self.endpoint}" if self.endpoint else "")
 
 
+def source_display_name(source):
+    return NAMES.get(source,RETIRED_SOURCE_NAMES.get(source,source))
+
+
 def run_source(source,query,limit,cancel,budget,include_unavailable,cache_dir,note):
     start = monotonic()
     result = SourceResult(source)
-    effective_budget=CATALOG_BUDGET if source in ("gutenberg","oapen") and budget==SEARCH_BUDGET else budget
+    if source in RETIRED_SOURCE_NAMES:
+        try:require_active_source(source)
+        except Exception as exc:result.error=diagnostic(exc)
+        return result
+    effective_budget=CATALOG_BUDGET if source in ("gutenberg","doab") and budget==SEARCH_BUDGET else budget
     with PoliteClient(cancel=cancel,budget=effective_budget,warn=result.warnings.append,
                       note=lambda value:note(f"{NAMES[source]} — {value}"),cache_dir=cache_dir,
                       include_unavailable=include_unavailable) as client:

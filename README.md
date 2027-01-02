@@ -10,7 +10,7 @@
 
 Libralina is a focused digital-book discovery and acquisition engine for Felina Fetcher. It searches public repositories, presents bibliographic records and previews, acquires accessible native files and maintains a local SQLite library.
 
-Current release: **0.0.8**
+Current release: **0.1.2**
 
 Repository: <https://github.com/brunonlinespace/libralina>
 
@@ -22,9 +22,9 @@ A catalogue result does not guarantee that a particular edition can be downloade
 
 ## Highlights
 
-- Nine repository adapters: Gutenberg, Standard Ebooks, Internet Archive, Open Library, Library of Congress, OAPEN, Gallica, OpenStax and Wikisource.
+- Eight repositories: Project Gutenberg, Internet Archive, Wikisource, Gallica, OpenStax, Open Library, DOAB and Open Textbook Library.
 - Concurrent independent searches, up to four sources at once.
-- Local official Gutenberg and OAPEN catalogue indexes with refresh diagnostics.
+- Local official Gutenberg and DOAB catalogue indexes with refresh diagnostics.
 - Auto, EPUB, PDF, AZW3, TXT, HTML or KEPUB native format selection.
 - Optional duplicate skipping, metadata-only acquisition and inclusion of catalogue-only/lending results.
 - Results and local Library tabs with read-only metadata previews.
@@ -68,7 +68,7 @@ Choose repositories and type title, author or subject in SOURCE. Search (F5). Re
 
 | Setting | Purpose |
 | --- | --- |
-| Repositories | Choose which of the nine sources to query. |
+| Repositories | Choose which of the eight sources to query. |
 | Results per repository | Limit from 1 to 100. |
 | Format | Auto or a specific native EPUB, PDF, AZW3, TXT, HTML or KEPUB. |
 | Skip duplicate titles / authors | Avoid duplicate title/author acquisitions. |
@@ -85,7 +85,7 @@ Choose repositories and type title, author or subject in SOURCE. Search (F5). Re
 | Errors | Provider and file acquisition failures. |
 | Activity | Search, indexing, file acquisition and status messages. |
 
-The review filter covers Results or Library. Library records are local. Double-click a saved item to open its file when available.
+The review filter covers Results or Library. Library records are local. Double-click a saved item to open its containing folder when available.
 
 ## Saving and library management
 
@@ -98,24 +98,25 @@ Optional Calibre export uses the locally installed `calibredb` command and an ex
 | Provider | Acquisition |
 |---|---|
 | Project Gutenberg | Official weekly pg_catalog.csv, locally indexed. No Gutendex. Selected ebook's published RDF verifies US-public-domain status and explicit supported file URLs. Follow the Gutenberg licence and local copyright rules. |
-| OAPEN | Official full-text books MARCXML export from memo.oapen.org; title, author, subject and published 856 full-text links indexed. Untyped published links are checked on selection. No historical REST search or guessed bitstream. |
-| Standard Ebooks | Public catalogue search, selected item file links, then follow the public download interstitial's explicitly published same-file HTML refresh once. Reject cross-origin redirects in the HTML instruction, challenges and invalid content. No member-only OPDS access or guessed download query. |
-| Internet Archive | Bibliographic title/creator/subject query rather than arbitrary description text; skip known restricted and rights-unconfirmed results by default. Up to two eager item checks; others resolved on selection. Public file metadata and rights checked; private and lending items excluded. |
+| DOAB (Directory of Open Access Books) | Official book catalogue, indexed locally. Searches by title, author or subject and checks published download links and open licences. |
+| Internet Archive | Bibliographic title/creator/subject query rather than arbitrary description text; skip known restricted and rights-unconfirmed results by default. Up to four item checks during ordinary searches (two when including catalogue-only records); others resolved on selection. Public file metadata and rights checked; private and lending items excluded. |
 | Open Library | Search availability and edition Archive IDs; public scan links actually resolved through Archive item metadata. Borrowing is not a download. Work-level public status alone is not used as rights proof for arbitrary editions. |
-| Library of Congress | Public JSON catalogue and selected item resources; explicit unrestricted PDF/text URLs only when rights are confirmed. A provider/network 403 remains an access denial rather than a false success. |
 | Gallica | Documented SRU gateway, rights/ARK validation and published PDF service. The separately documented full-document OCR TXT endpoint is also offered for rights-confirmed records (deprecated by BnF, may not return text for every title). PDF access may still be denied; select TXT explicitly if wanted. |
 | OpenStax | Published live book index exposes actual publisher PDF URLs. Direct PDFs only; reader shells are not ebooks. |
 | Wikisource | MediaWiki search and HTML page retrieval, retaining existing functionality. |
+| Open Textbook Library | Public textbook catalogue and published free ebook links. Checks open licences and available file formats. |
+
+Standard Ebooks, Library of Congress and OAPEN are no longer searchable repositories. Previously saved books and records remain in the library. DOAB may still offer books hosted by OAPEN.
 
 ## Catalogue cache and timeouts
 
-The first Gutenberg and OAPEN search automatically downloads and builds an independent local SQLite search index. This can take minutes; Activity shows transfer and indexing progress. Later searches reuse the cached indexes, including offline searches. Refresh on first search after seven days for Gutenberg or one day for OAPEN. Failed refreshes retain and explicitly report the prior searchable snapshot. The indexes are in XDG_CACHE_HOME/brunonlinespace/felina-fetcher/libralina/catalogues (default ~/.cache/...); Windows uses LOCALAPPDATA. They are separate from the existing download library. Deleting the cache while Felina is closed forces a fresh download.
+The first Gutenberg and DOAB search automatically downloads and builds an independent local SQLite search index. This can take minutes; Activity shows transfer and indexing progress. Later searches reuse the cached indexes, including offline searches. Refresh on first search after seven days for both repositories. Failed refreshes retain and explicitly report the prior searchable snapshot. The indexes are in XDG_CACHE_HOME/brunonlinespace/felina-fetcher/libralina/catalogues (default ~/.cache/...); Windows uses LOCALAPPDATA. They are separate from the existing download library. Deleting the cache while Felina is closed forces a fresh download.
 
-Ordinary metadata search budget: 75 seconds; 10s connect and 25s metadata read inactivity. Cold official catalogues allow a 240s cooperative budget, 384 MiB transfer safety cap, and up to 500,000 parsed records; large file transfers use a 45s inactivity timeout, not a fixed total duration. Selected item lookup uses 60s. Per-provider pacing and HTTP 429 cooldown are shared within a process, not across multiple instances or networks. No automatic retries of 403. Stop signals active operations and prevents new queued work; operating-system DNS and in-flight calls can outlast a cooperative deadline.
+Ordinary metadata search budget: 75 seconds; 10s connect and 25s metadata read inactivity. Cold official catalogues allow a 240s cooperative budget, transfer safety caps of 384 MiB for Gutenberg and 512 MiB for DOAB, and up to 500,000 parsed records; large file transfers use a 45s inactivity timeout, not a fixed total duration. Selected item lookup uses 60s. Per-provider pacing and HTTP 429 cooldown are shared within a process, not across multiple instances or networks. No automatic retries of 403. Stop signals active operations and prevents new queued work; operating-system DNS and in-flight calls can outlast a cooperative deadline.
 
 ## Errors and Activity
 
-Each repository outcome is reported separately. A genuinely empty result is not an error. HTTP denials, timeouts, rate limits and provider failures are not treated as successful downloads. Initial Gutenberg/OAPEN indexing can take minutes; Activity reports transfer, indexing and prior-cache reuse. No automatic retry of 403 is performed.
+Each repository outcome is reported separately. A genuinely empty result is not an error. HTTP denials, timeouts, rate limits and provider failures are not treated as successful downloads. Initial Gutenberg/DOAB indexing can take minutes; Activity reports transfer, indexing and prior-cache reuse. No automatic retry of 403 is performed.
 
 ## Drag and drop
 
@@ -187,7 +188,7 @@ Open the [Libralina GitHub repository](https://github.com/brunonlinespace/libral
 | Source portable | `felina_fetcher/engines/` under the Felina source root |
 | Frozen portable | `engines/` beside the executable or outer AppImage |
 
-Engines opens both stores. User packages take precedence; update by uninstalling the old package in Engine Manager, exiting if scheduled, and installing the new ZIP (do not merge files). This release changes the package identity: close all instances and remove or back up the former `librina/` engine package outside both engine stores before installing `libralina/`. Otherwise Felina sees two independent engines. Existing books are not moved; select your previous library folder explicitly if you want to continue using it. Only install trusted code. Engine Manager (`Ctrl+Shift+E`) installs, uninstalls and reports engine identity and availability. Close other Felina instances before uninstalling; packages discovered at startup are removed on exit. Host version probe: `python3 -S main.py --version`. The actual engine version appears in the title bar and About dialog. No automatic dependency installation or preference migration.
+Engines opens both stores. User packages take precedence; update by uninstalling the old package in Engine Manager, exiting if scheduled, and installing the new ZIP (do not merge files). If upgrading from the former Librina engine, close all instances and remove or back up the former `librina/` engine package outside both engine stores before installing `libralina/`. Otherwise Felina sees two independent engines. Existing books are not moved; select your previous library folder explicitly if you want to continue using it. Only install trusted code. Engine Manager (`Ctrl+Shift+E`) installs, uninstalls and reports engine identity and availability. Close other Felina instances before uninstalling; packages discovered at startup are removed on exit. Host version probe: `python3 -S main.py --version`. The actual engine version appears in the title bar and About dialog. No automatic dependency installation or preference migration.
 
 Libralina requires Requests and Python's SQLite module; Calibre is optional. The headless diagnostic command from Felina's source root is:
 
@@ -211,9 +212,9 @@ Run from the repository root. The manifest in engine/ covers every repository fi
 python main.py --felina-host-smoke-test
 ```
 
-Controlled tests cover data parsing, cache reuse and rollback, public/restricted records, Standard Ebooks refresh, valid EPUB, transport limits, cancellation and host integration. Live provider availability on all nine sources remains unqualified; this release does not alter provider adapters.
+Controlled tests cover data parsing, cache reuse and rollback, public/restricted records, correct edition selection, valid EPUB, transport limits, cancellation and host integration. Live retrieval was tested successfully across all eight repositories using selected books and formats; this does not guarantee availability for every title.
 
-The host smoke probe tests local startup and workspace construction, not public-provider availability. See release validation for native Qt, frozen-runtime and live-operation limitations. Repository adapters, search and acquisition algorithms remain unchanged from the preceding engine release. Only identity literals, including the HTTP User-Agent, have changed.
+The host smoke probe tests local startup and workspace construction, not public-provider availability. See release validation for native Qt, frozen-runtime and live-operation limitations.
 
 ## Preferences and diagnostics
 
@@ -227,11 +228,11 @@ The XDG configuration location is respected; Windows uses `%APPDATA%\brunonlines
 
 Preferences include selected sources, limits, format, duplicate/metadata toggles and library folder. Local catalogue and downloaded files stay in the library; independent official catalogue indexes use the user cache directory.
 
-Felina owns window geometry, selector options, visual layout, visibility and per-engine review order/default. Unhandled failures are logged by Felina where possible. No standalone preference migration is performed.
+Felina owns window geometry, selector options, visual layout, visibility and per-engine review order/default. Unhandled failures are logged by Felina where possible. Previous repository selections retain only sources still supported; other preferences remain unchanged. No standalone preference migration is performed.
 
 ## Scope
 
-Libralina searches public catalogues and acquires eligible files in native formats. It is not a lending service, access-control bypass, automatic conversion tool or guarantee of provider availability. Respect applicable content rights and provider terms. The 0.0.5 processing foundation is unchanged. This release is an identity-only rebrand of 0.0.6; no preference or cache migration is performed.
+Libralina searches public catalogues and acquires eligible files in native formats. It is not a lending service, access-control bypass, automatic conversion tool or guarantee of provider availability. Respect applicable content rights and provider terms.
 
 ## License
 

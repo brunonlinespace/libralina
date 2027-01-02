@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from ..core import BookRecord, PoliteClient, require_list, Cancelled, SourceError
 from . import internet_archive
+from ..identity import MAX_CANDIDATES, format_assessment, assessment
 
 def search(client: PoliteClient, query: str, limit: int = 10) -> list[BookRecord]:
     public_only=not getattr(client,"include_unavailable",True)
@@ -37,17 +38,42 @@ def search(client: PoliteClient, query: str, limit: int = 10) -> list[BookRecord
     return records
 
 def resolve(client,book):
-    # Try a bounded set of the actual Archive editions referenced by Open Library.
-    # Public availability of a work is not a grant to access a restricted edition.
+    # Only actual linked public editions; no guesses or work-level grant.
+    candidates=[]
+    rejected=[]
     for ident in book.metadata.get("ia",[])[:3]:
-        linked=BookRecord("internet_archive",ident,book.title,book.authors,metadata={"format_lookup_pending":True})
-        linked=internet_archive.resolve(client,linked,public_scan=ident in book.metadata.get("public_ia",[]))
-        if linked.formats:
-            book.formats=linked.formats
-            book.license_info=linked.license_info
-            book.metadata.update(archive_identifier=ident,format_lookup_pending=False)
-            book.metadata.pop("availability",None)
-            return book
-    book.metadata.update(format_lookup_pending=False,availability="metadata",
-                         availability_reason="No unrestricted, publicly offered supported file in the checked Open Library editions.")
+        linked=BookRecord("internet_archive",ident,book.title,book.authors,
+                          metadata={"format_lookup_pending":True,"source_url":book.metadata.get("source_url","")})
+        try:
+            linked=internet_archive.resolve(client,linked,public_scan=ident in book.metadata.get("public_ia",[]))
+        except Cancelled:
+            raise
+        except SourceError as exc:
+            if candidates:
+                client.warn(f"Further linked edition lookup stopped: {exc}");break
+            raise
+        rejected.extend(linked.metadata.get("identity_rejections",[]))
+        for c in linked.metadata.get("identity_candidates",[]):
+            if c["item_relation"]=="mismatch":continue
+            candidates.append(c)
+    # Prefer attributable primary candidates, then record ordering. Preserve
+    # same-format alternatives from the bounded linked edition set.
+    candidates.sort(key=lambda c:(not c["attested"]))
+    kept=[];formats={}
+    for c in candidates:
+        if sum(x["format"]==c["format"] for x in kept)>=MAX_CANDIDATES:continue
+        if any(x["url"]==c["url"] for x in kept):continue
+        kept.append(c);formats.setdefault(c["format"],c["url"])
+    book.formats=formats
+    book.metadata.update(format_lookup_pending=False,identity_candidates=kept,
+                         identity_rejections=[dict(r,source=book.source,external_id=book.external_id) for r in rejected[:MAX_CANDIDATES]])
+    book.metadata.pop("availability",None)
+    if kept:
+        book.license_info=kept[0]["rights"]
+        book.metadata["archive_identifier"]=kept[0]["archive_identifier"]
+        if any(not c["attested"] for c in kept):book.metadata["unverified_formats"]=True
+        return book
+    book.metadata.update(availability="metadata",
+                         availability_reason=format_assessment(rejected[0]) if rejected else
+                         "No unrestricted primary publication in the checked Open Library editions.")
     return book
